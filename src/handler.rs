@@ -1,0 +1,68 @@
+use crate::config::Config;
+use axum::{
+    body::{Body, to_bytes},
+    extract::{State, rejection::LengthLimitError},
+    http::StatusCode,
+    response::IntoResponse,
+};
+use axum_extra::{TypedHeader, headers::ContentType};
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    sync::Arc,
+};
+use tokio::net::UdpSocket;
+
+pub struct AppState {
+    pub dns_ip: IpAddr,
+    pub dns_port: u16,
+}
+
+impl AppState {
+    pub fn new(config: &Config) -> Self {
+        Self {
+            dns_ip: config.dns_ip,
+            dns_port: config.dns_port,
+        }
+    }
+}
+
+pub async fn handler(
+    State(state): State<Arc<AppState>>,
+    TypedHeader(content_type): TypedHeader<ContentType>,
+    body: Body,
+) -> Result<impl IntoResponse, StatusCode> {
+    if content_type != "application/dns-message".parse().unwrap() {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+
+    let body = to_bytes(body, 512).await.map_err(|err| {
+        let source = std::error::Error::source(&err).unwrap();
+        if source.is::<LengthLimitError>() {
+            StatusCode::PAYLOAD_TOO_LARGE
+        } else {
+            StatusCode::BAD_REQUEST
+        }
+    })?;
+
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    socket
+        .connect((state.dns_ip, state.dns_port))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    socket
+        .send(&body)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let mut buf = [0; 512];
+    let amt = socket
+        .recv(&mut buf)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(buf[..amt].to_vec())
+}
