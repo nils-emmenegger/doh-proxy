@@ -6,6 +6,7 @@ use axum::{
     response::IntoResponse,
 };
 use axum_extra::{TypedHeader, headers::ContentType};
+use hickory_proto::{op::Message, serialize::binary::BinDecodable};
 use std::{
     net::{IpAddr, Ipv4Addr},
     sync::Arc,
@@ -31,7 +32,9 @@ pub async fn handler(
     TypedHeader(content_type): TypedHeader<ContentType>,
     body: Body,
 ) -> Result<impl IntoResponse, StatusCode> {
-    if content_type != "application/dns-message".parse().unwrap() {
+    let application_dns_message: ContentType = "application/dns-message".parse().unwrap();
+
+    if content_type != application_dns_message {
         return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 
@@ -43,6 +46,9 @@ pub async fn handler(
             StatusCode::BAD_REQUEST
         }
     })?;
+
+    let msg = Message::from_bytes(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    tracing::debug!("{}", msg);
 
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
         .await
@@ -64,5 +70,5 @@ pub async fn handler(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    Ok(buf[..amt].to_vec())
+    Ok((TypedHeader(application_dns_message), buf[..amt].to_vec()))
 }
